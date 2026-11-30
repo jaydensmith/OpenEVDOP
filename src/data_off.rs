@@ -28,7 +28,34 @@ impl<R: Real> Engine<R> {
             && (edge.rtype != SiteType::Pnt || inside(edge.rgt))
     }
 
-    fn scan_offset_edges(&mut self, start_e: usize, start_n: usize, on_side: bool) {
+    /// The far node of edge `e` from its segment site and whether that node lies on the named side
+    /// of the segment; `None` when the edge has no segment site or its far node lies on the input.
+    fn edge_side(&self, e: usize, left: bool) -> Option<(usize, bool)> {
+        let edge = self.edges[e];
+        let (site, stype) = if edge.ltype == SiteType::Pnt {
+            (edge.rgt, edge.rtype)
+        } else {
+            (edge.lft, edge.ltype)
+        };
+        if stype != SiteType::Seg {
+            return None;
+        }
+        let r1 = self.nodes[edge.n1].r;
+        let r2 = self.nodes[edge.n2].r;
+        let n = if r2 > r1 || r1.is_nan() || r2.is_nan() {
+            if r2 <= ZERO { NIL } else { edge.n2 }
+        } else if r1 <= ZERO {
+            NIL
+        } else {
+            edge.n1
+        };
+        (n != NIL).then(|| (n, self.is_node_on_seg_side(site, n, left)))
+    }
+
+    /// Marks the edges reachable from `start_e` without crossing the input, on the named side as
+    /// the region's seed is or as the edge's own segment site is: runs of opposite orientations
+    /// share the region outside them.
+    fn scan_offset_edges(&mut self, start_e: usize, start_n: usize, on_side: bool, left: bool) {
         let mut stack: Vec<(usize, usize)> = Vec::new();
         let mut e = start_e;
         let mut n = start_n;
@@ -39,7 +66,8 @@ impl<R: Real> Engine<R> {
             self.edge_flags[e].available = false;
             n = self.other_node(e, n);
             let r = self.nodes[n].r;
-            if on_side && self.is_offset_edge(e) {
+            let own_side = self.edge_side(e, left).is_some_and(|(_, side)| side);
+            if (on_side || own_side) && self.is_offset_edge(e) {
                 self.active_edges.push(e);
             }
             if r <= ZERO {
@@ -116,36 +144,17 @@ impl<R: Real> Engine<R> {
                 if !self.edge_flags[e].available || !self.is_offset_edge(e) {
                     continue;
                 }
-                let edge = self.edges[e];
-                let (site, stype) = if edge.ltype == SiteType::Pnt {
-                    (edge.rgt, edge.rtype)
-                } else {
-                    (edge.lft, edge.ltype)
-                };
-                if stype != SiteType::Seg {
+                let Some((n, on_side)) = self.edge_side(e, left) else {
                     continue;
-                }
-                let r1 = self.nodes[edge.n1].r;
-                let r2 = self.nodes[edge.n2].r;
-                let n = if r2 > r1 || r1.is_nan() || r2.is_nan() {
-                    if r2 <= ZERO { NIL } else { edge.n2 }
-                } else if r1 <= ZERO {
-                    NIL
-                } else {
-                    edge.n1
                 };
-                if n == NIL {
-                    continue;
-                }
-                let on_side = self.is_node_on_seg_side(site, n, left);
-                self.scan_offset_edges(e, n, on_side);
+                self.scan_offset_edges(e, n, on_side, left);
                 let e1 = self.ccw_edge(e, n);
                 if e1 != NIL && e1 >= FIRST_REGULAR_EDGE {
-                    self.scan_offset_edges(e1, n, on_side);
+                    self.scan_offset_edges(e1, n, on_side, left);
                 }
                 let e2 = self.cw_edge(e, n);
                 if e2 != NIL && e2 >= FIRST_REGULAR_EDGE && e1 != e2 {
-                    self.scan_offset_edges(e2, n, on_side);
+                    self.scan_offset_edges(e2, n, on_side, left);
                 }
             }
             for e in FIRST_REGULAR_EDGE..num_edges {

@@ -901,3 +901,96 @@ fn switching_arithmetic_between_calls() {
         );
     }
 }
+
+/// A counter-clockwise square and, apart from it, a clockwise one: the left of the first is its
+/// inside, the left of the second its outside, and the plane outside both is one region of the
+/// diagram.
+const CCW_SQUARE: [(f64, f64); 4] = SQUARE;
+const CW_SQUARE: [(f64, f64); 4] = [(20.0, 0.0), (20.0, 10.0), (30.0, 10.0), (30.0, 0.0)];
+const OPPOSED_RADIUS: f64 = 1.0;
+const SQUARE_CENTRES: [(f64, f64); 2] = [(5.0, 5.0), (25.0, 5.0)];
+
+/// Each loop of `v` as (its lines, its arcs, the centre of the square its
+/// start points surround), sorted.
+fn opposed_loops(v: &Offsetter) -> Vec<(usize, usize, (f64, f64))> {
+    let mut loops: Vec<_> = (0..v.num_offset_loops())
+        .map(|l| {
+            let curves: Vec<OffsetCurve> = (0..v.num_offset_curves(l).unwrap())
+                .map(|c| v.curve(l, c).unwrap())
+                .collect();
+            let arcs = curves
+                .iter()
+                .filter(|c| matches!(c, OffsetCurve::Arc { .. }))
+                .count();
+            let (sx, sy) = curves.iter().fold((0.0, 0.0), |(x, y), c| {
+                let (s, _) = curve_endpoints(c);
+                (x + s.0, y + s.1)
+            });
+            let mean = (sx / curves.len() as f64, sy / curves.len() as f64);
+            let centre = *SQUARE_CENTRES
+                .iter()
+                .min_by(|a, b| dist(**a, mean).total_cmp(&dist(**b, mean)))
+                .unwrap();
+            (curves.len() - arcs, arcs, centre)
+        })
+        .collect();
+    loops.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    loops
+}
+
+#[test]
+fn opposed_runs_lose_no_loop_of_the_named_side() {
+    let ccw = polygon(&CCW_SQUARE);
+    let cw = polygon(&CW_SQUARE);
+    // Left: the inside of the first (4 lines), the outside of the second (4 lines, 4 corner
+    // arcs); right: the outside of the first, the inside of the second.
+    let cases = [
+        (
+            true,
+            vec![(4, 0, SQUARE_CENTRES[0]), (4, 4, SQUARE_CENTRES[1])],
+        ),
+        (
+            false,
+            vec![(4, 0, SQUARE_CENTRES[1]), (4, 4, SQUARE_CENTRES[0])],
+        ),
+    ];
+    for (left, mut expected) in cases {
+        expected.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        for (order, inputs) in [
+            ("ccw then cw", [ccw.clone(), cw.clone()].concat()),
+            ("cw then ccw", [cw.clone(), ccw.clone()].concat()),
+        ] {
+            let name = format!("opposed squares, left {left}, {order}");
+            let dists = check_offsets(
+                &name,
+                &inputs,
+                params(OPPOSED_RADIUS, left, !left),
+                LINE_TOLERANCE,
+            );
+            assert!(
+                dists
+                    .iter()
+                    .all(|d| (d - OPPOSED_RADIUS).abs() < LINE_TOLERANCE),
+                "{name}: loops at {dists:?}"
+            );
+            for arithmetic in ARITHMETICS {
+                let v = run(
+                    &inputs,
+                    OffsetParameters {
+                        arithmetic,
+                        ..params(OPPOSED_RADIUS, left, !left)
+                    },
+                );
+                let got = opposed_loops(&v);
+                println!("{name} [{arithmetic:?}]: (lines, arcs, square) {got:?}");
+                // A region the runs share keeps its seed's side too, so a loop may be added; none
+                // of the named side may be missing.
+                let missing: Vec<_> = expected.iter().filter(|l| !got.contains(l)).collect();
+                assert!(
+                    missing.is_empty(),
+                    "{name} [{arithmetic:?}]: missing {missing:?}"
+                );
+            }
+        }
+    }
+}
